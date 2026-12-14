@@ -1,0 +1,99 @@
+<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>等高線內插 Contour Interpolation</title><style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0b1520;color:#eaf4ff}header{padding:20px;background:linear-gradient(135deg,#134e4a,#1e3a8a)}h1{margin:0;font-size:clamp(22px,5vw,36px)}header p{opacity:.92;max-width:920px}main{max-width:1180px;margin:auto;padding:14px;display:grid;gap:14px}.card{background:#122231;border:1px solid #23455e;border-radius:16px;padding:16px}label{display:block;font-size:13px;color:#a9c6dc;margin:10px 0 4px}input,select,button{width:100%;padding:10px;border-radius:10px;border:1px solid #2d5a78;background:#0d1c2b;color:#fff;font:inherit}button{background:#0d9488;border:0;font-weight:700;cursor:pointer;margin-top:8px}button.alt{background:#1e40af}.grid{display:grid;gap:14px}@media(min-width:850px){.grid{grid-template-columns:320px 1fr}}canvas{width:100%;height:auto;background:#08131f;border-radius:12px;touch-action:none}.stats{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}.stat{background:#0d1c2b;padding:9px 13px;border-radius:12px}footer{padding:20px;text-align:center;color:#9db8ca;font-size:13px}.val{color:#5eead4;font-weight:700}</style></head><body>
+<header><h1>🗺️ 等高線內插 Contour Interpolation</h1><p>由散佈取樣點以 IDW（反距離加權）或普通克利金（ordinary kriging）估計連續曲面，再以 marching squares 抽取等高線。切換變異函數（variogram）模型可明顯改變地形平滑度與峰值形狀。</p></header>
+<main><div class="grid">
+<section class="card"><h2>內插設定</h2>
+<label>方法 Method</label><select id="method"><option value="kriging">普通克利金 Ordinary Kriging</option><option value="idw">IDW 反距離加權</option></select>
+<label>變異函數 Variogram</label><select id="variogram"><option value="spherical">球型 Spherical</option><option value="exponential">指數型 Exponential</option><option value="gaussian">高斯型 Gaussian</option></select>
+<label>影響範圍 Range <span class="val" id="rangeV"></span></label><input type="range" id="range" min="15" max="90" value="45">
+<label>塊金 Nugget <span class="val" id="nuggetV"></span></label><input type="range" id="nugget" min="0" max="50" value="2">
+<label>IDW 次方 Power <span class="val" id="powerV"></span></label><input type="range" id="power" min="1" max="5" step="0.5" value="2">
+<label>等高線間距 Interval</label><select id="interval"><option>5</option><option selected>10</option><option>20</option></select>
+<button id="regen">重新產生取樣點（種子）</button><button class="alt" id="peak">加入中央山峰取樣</button><button class="alt" id="clear">清除自訂點</button>
+<p style="color:#a9c6dc;font-size:13px">點按地圖任意位置，可在該處新增一個取樣點（高度取目前估計值 +15，形成新隆起）。</p>
+<div class="stats" id="stats"></div></section>
+<section class="card"><h2>估計曲面與等高線</h2><canvas id="map" width="720" height="540"></canvas>
+<p style="color:#a9c6dc;font-size:13px">底色為估計高度（低→高：深藍→綠→黃→紅），白線為 marching squares 等高線，黑點為取樣點。克利金在取樣點附近受 nugget 影響不完全通過原值；IDW 則精確通過。</p></section>
+</div></main>
+<footer>非營利教育用途，教學示意，示範資料。本站取樣點為程序產生之示範地形，內插結果僅供教學，不可作為測量、工程或防災依據。</footer>
+<script>
+"use strict";
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function dist(a,b){var dx=a.x-b.x,dy=a.y-b.y;return Math.sqrt(dx*dx+dy*dy);}
+function idwEstimate(samples,x,y,power){power=power==null?2:power;var num=0,den=0;for(var i=0;i<samples.length;i++){var d=Math.hypot(samples[i].x-x,samples[i].y-y);if(d<1e-9)return samples[i].z;var w=1/Math.pow(d,power);num+=w*samples[i].z;den+=w;}return den?num/den:0;}
+function variogram(h,model,range,sill,nugget){range=range||45;sill=sill==null?100:sill;nugget=nugget||0;if(h<=0)return 0;var r=h/range,partial=sill-nugget,v;
+ if(model==="exponential")v=partial*(1-Math.exp(-3*r));
+ else if(model==="gaussian")v=partial*(1-Math.exp(-3*r*r));
+ else v=r>=1?partial:partial*(1.5*r-0.5*r*r*r);
+ return nugget+v;}
+function solveLinear(A,b){var n=b.length,M=A.map(function(row,i){return row.concat([b[i]]);});
+ for(var col=0;col<n;col++){var piv=col;for(var r=col+1;r<n;r++)if(Math.abs(M[r][col])>Math.abs(M[piv][col]))piv=r;
+  if(Math.abs(M[piv][col])<1e-12)M[piv][col]=1e-12;var tmp=M[col];M[col]=M[piv];M[piv]=tmp;
+  for(var r2=0;r2<n;r2++){if(r2===col)continue;var f=M[r2][col]/M[col][col];for(var c=col;c<=n;c++)M[r2][c]-=f*M[col][c];}}
+ return M.map(function(row,i){return row[n]/row[i];});}
+var _kCache={key:null,inv:null};
+function krigingInverse(samples,model,range,sill,nugget){var n=samples.length;
+ var key=model+"|"+range+"|"+sill+"|"+nugget+"|"+samples.map(function(p){return p.x.toFixed(3)+","+p.y.toFixed(3);}).join(";");
+ if(_kCache.key===key)return _kCache.inv;
+ var A=[];for(var i=0;i<n;i++){A.push([]);for(var j=0;j<n;j++)A[i].push(variogram(dist(samples[i],samples[j]),model,range,sill,nugget));A[i].push(1);}
+ A.push(samples.map(function(){return 1;}).concat([0]));
+ var cols=[];for(var c=0;c<=n;c++){var e=A.map(function(_,r){return r===c?1:0;});cols.push(solveLinear(A,e));}
+ var inv=A.map(function(_,r){return cols.map(function(col){return col[r];});});
+ _kCache={key:key,inv:inv};return inv;}
+function krigingWeights(samples,x,y,opts){opts=opts||{};var model=opts.model||"spherical",range=opts.range||45,sill=opts.sill==null?100:opts.sill,nugget=opts.nugget||0,n=samples.length;
+ var inv=krigingInverse(samples,model,range,sill,nugget),b=[];
+ for(var i=0;i<n;i++)b.push(variogram(Math.hypot(samples[i].x-x,samples[i].y-y),model,range,sill,nugget));b.push(1);
+ var sol=inv.map(function(row){var s=0;for(var k=0;k<row.length;k++)s+=row[k]*b[k];return s;});
+ return{weights:sol.slice(0,n),lambda:sol[n]};}
+function krigingEstimate(samples,x,y,opts){var r=krigingWeights(samples,x,y,opts),s=0;for(var i=0;i<samples.length;i++)s+=r.weights[i]*samples[i].z;return s;}
+function estimateAt(samples,x,y,opts){opts=opts||{};return opts.method==="idw"?idwEstimate(samples,x,y,opts.power):krigingEstimate(samples,x,y,opts);}
+function makeGrid(samples,nx,ny,opts){opts=opts||{};var W=opts.width||100,H=opts.height||75,grid=[];
+ for(var j=0;j<ny;j++){grid.push([]);for(var i=0;i<nx;i++)grid[j].push(estimateAt(samples,i/(nx-1)*W,j/(ny-1)*H,opts));}
+ return grid;}
+function marchingSquares(grid,level){var segs=[],ny=grid.length,nx=grid[0].length;
+ function interp(x1,y1,v1,x2,y2,v2){var t=(level-v1)/((v2-v1)||1e-12);return[x1+(x2-x1)*t,y1+(y2-y1)*t];}
+ for(var j=0;j<ny-1;j++)for(var i=0;i<nx-1;i++){
+  var tl=grid[j][i],tr=grid[j][i+1],br=grid[j+1][i+1],bl=grid[j+1][i];
+  var idx=(tl>=level?8:0)|(tr>=level?4:0)|(br>=level?2:0)|(bl>=level?1:0);
+  if(idx===0||idx===15)continue;
+  var top=interp(i,j,tl,i+1,j,tr),right=interp(i+1,j,tr,i+1,j+1,br),bottom=interp(i,j+1,bl,i+1,j+1,br),left=interp(i,j,tl,i,j+1,bl);
+  var table={1:[left,bottom],2:[bottom,right],3:[left,right],4:[top,right],5:[left,top,bottom,right],6:[top,bottom],7:[left,top],8:[left,top],9:[top,bottom],10:[left,bottom,top,right],11:[top,right],12:[left,right],13:[bottom,right],14:[left,bottom]};
+  var pts=table[idx];for(var k=0;k<pts.length;k+=2)segs.push({x1:pts[k][0],y1:pts[k][1],x2:pts[k+1][0],y2:pts[k+1][1],level:level});
+ }
+ return segs;}
+function contourLevels(grid,interval){var mn=Infinity,mx=-Infinity;grid.forEach(function(r){r.forEach(function(v){mn=Math.min(mn,v);mx=Math.max(mx,v);});});var out=[];for(var l=Math.ceil(mn/interval)*interval;l<=mx;l+=interval)out.push(l);return{levels:out,min:mn,max:mx};}
+function genSamples(seed,n){var rng=mulberry32(seed||42),out=[];n=n||26;
+ for(var i=0;i<n;i++){var x=4+rng()*92,y=4+rng()*67;
+  var z=18+55*Math.exp(-((x-32)*(x-32)+(y-28)*(y-28))/420)+42*Math.exp(-((x-72)*(x-72)+(y-52)*(y-52))/300)+14*Math.sin(x/13)*Math.cos(y/11)+(rng()-0.5)*6;
+  out.push({x:x,y:y,z:Math.max(0,z)});}
+ return out;}
+var state={samples:genSamples(42,26),seed:42,method:"kriging",model:"spherical",range:45,nugget:2,power:2,interval:10,grid:null,segments:[]};
+function el(id){return document.getElementById(id);}
+function colorFor(t){var stops=[[13,42,110],[13,148,136],[74,222,128],[250,204,21],[239,68,68]];t=Math.max(0,Math.min(1,t));var s=t*(stops.length-1),i=Math.min(stops.length-2,Math.floor(s)),f=s-i;var c=stops[i].map(function(v,k){return Math.round(v+(stops[i+1][k]-v)*f);});return"rgb("+c.join(",")+")";}
+function render(){
+ state.method=el("method").value;state.model=el("variogram").value;state.range=+el("range").value;state.nugget=+el("nugget").value;state.power=+el("power").value;state.interval=+el("interval").value;
+ el("rangeV").textContent=state.range;el("nuggetV").textContent=state.nugget;el("powerV").textContent=state.power;
+ var opts={method:state.method,model:state.model,range:state.range,nugget:state.nugget,power:state.power,sill:400,width:100,height:75};
+ var nx=72,ny=54;state.grid=makeGrid(state.samples,nx,ny,opts);
+ var info=contourLevels(state.grid,state.interval);state.segments=[];
+ info.levels.forEach(function(l){state.segments=state.segments.concat(marchingSquares(state.grid,l));});
+ el("stats").innerHTML='<div class="stat">取樣點 '+state.samples.length+'</div><div class="stat">估計範圍 '+info.min.toFixed(1)+' – '+info.max.toFixed(1)+'</div><div class="stat">等高線 '+info.levels.length+' 條</div><div class="stat">線段 '+state.segments.length+'</div>';
+ var cv=el("map");if(!cv||!cv.getContext)return;var ctx;try{ctx=cv.getContext("2d");}catch(e){return;}if(!ctx)return;
+ var cw=cv.width/(nx-1),ch=cv.height/(ny-1);
+ for(var j=0;j<ny;j++)for(var i=0;i<nx;i++){ctx.fillStyle=colorFor((state.grid[j][i]-info.min)/((info.max-info.min)||1));ctx.fillRect(i*cw-cw/2,j*ch-ch/2,cw+1,ch+1);}
+ ctx.strokeStyle="rgba(255,255,255,.85)";ctx.lineWidth=1.1;ctx.beginPath();
+ state.segments.forEach(function(s){ctx.moveTo(s.x1*cw,s.y1*ch);ctx.lineTo(s.x2*cw,s.y2*ch);});ctx.stroke();
+ state.samples.forEach(function(p){ctx.fillStyle="#000";ctx.beginPath();ctx.arc(p.x/100*cv.width,p.y/75*cv.height,3.4,0,7);ctx.fill();ctx.strokeStyle="#fff";ctx.stroke();});
+}
+function init(){render();
+ ["method","variogram","range","nugget","power","interval"].forEach(function(id){el(id).addEventListener("input",render);el(id).addEventListener("change",render);});
+ el("regen").addEventListener("click",function(){state.seed+=1;state.samples=genSamples(state.seed,26);render();});
+ el("peak").addEventListener("click",function(){state.samples.push({x:50,y:37,z:115});render();});
+ el("clear").addEventListener("click",function(){state.samples=genSamples(state.seed,26);render();});
+ el("map").addEventListener("click",function(ev){var r=this.getBoundingClientRect();var x=(ev.clientX-r.left)/r.width*100,y=(ev.clientY-r.top)/r.height*75;
+  var z=estimateAt(state.samples,x,y,{method:state.method,model:state.model,range:state.range,nugget:state.nugget,power:state.power,sill:400})+15;
+  state.samples.push({x:x,y:y,z:z});render();});
+}
+window.__app={idwEstimate:idwEstimate,krigingEstimate:krigingEstimate,krigingWeights:krigingWeights,variogram:variogram,estimateAt:estimateAt,makeGrid:makeGrid,marchingSquares:marchingSquares,contourLevels:contourLevels,genSamples:genSamples,solveLinear:solveLinear,mulberry32:mulberry32,state:state};
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init);else init();
+</script></body></html>
